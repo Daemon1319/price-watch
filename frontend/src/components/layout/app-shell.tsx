@@ -54,9 +54,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 href={showAuthChrome ? "/" : "/login"}
                 className="flex items-center gap-2.5 font-bold tracking-tight"
               >
-                <span className="flex size-8 items-center justify-center rounded-xl bg-[var(--accent)] text-xs font-black tracking-tighter text-white shadow-xs">
-                  PW
-                </span>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src="/logo.png"
+                  alt=""
+                  width={32}
+                  height={32}
+                  className="size-8 rounded-xl shadow-xs"
+                />
                 <span className="text-base">PriceWatch</span>
               </Link>
 

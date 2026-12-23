@@ -49,9 +49,14 @@ function LoginForm() {
   return (
     <div className="flex min-h-[70dvh] flex-col justify-center py-4">
       <div className="mb-6 text-center">
-        <div className="mx-auto mb-3 flex size-12 items-center justify-center rounded-2xl bg-[var(--accent)] text-base font-black tracking-tighter text-white shadow-sm">
-          PW
-        </div>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/logo.png"
+          alt="PriceWatch"
+          width={52}
+          height={52}
+          className="mx-auto mb-3 size-13 rounded-2xl shadow-sm"
+        />
         <h1 className="text-2xl font-bold tracking-tight">Welcome back</h1>
         <p className="mt-1.5 text-sm text-[var(--muted)]">
           Sign in to watch Uniqlo SKU markdowns and restocks.
