@@ -10,6 +10,8 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
+import com.allan.price_watch.auth.AuthCookieProperties;
+
 /** Web configuration: properties and optional CORS for local Next.js dev server (:3000 -> :8080). */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties({
