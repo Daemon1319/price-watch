@@ -10,32 +10,34 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
-/** CORS config so the SPA can call the API with credentials. */
+import com.allan.price_watch.auth.AuthCookieProperties;
+
+/** Web configuration: properties and optional CORS for local Next.js dev server (:3000 -> :8080). */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties({
     WebConfig.CorsProperties.class,
-    com.allan.price_watch.auth.RefreshCookieProperties.class
+    AuthCookieProperties.class
 })
 public class WebConfig {
 
-  /** Builds a CorsFilter from app.cors.allowed-origins. */
   @Bean
   public CorsFilter corsFilter(CorsProperties props) {
     CorsConfiguration config = new CorsConfiguration();
-    String raw = props.allowedOrigins() != null ? props.allowedOrigins() : "http://localhost:3000";
+    String raw = props.allowedOrigins() != null ? props.allowedOrigins() : "";
     List<String> origins = java.util.Arrays.stream(raw.split(","))
         .map(String::trim)
         .filter(s -> !s.isEmpty())
         .toList();
-    config.setAllowedOrigins(origins);
-    config.setAllowCredentials(true);
-    config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-    config.setAllowedHeaders(List.of("*"));
-    // Expose Retry-After so the SPA can show 429 cooldown UI.
-    config.setExposedHeaders(List.of("Retry-After"));
+    if (!origins.isEmpty()) {
+      config.setAllowedOrigins(origins);
+      config.setAllowCredentials(true);
+      config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+      config.setAllowedHeaders(List.of("*"));
+      config.setExposedHeaders(List.of("Retry-After"));
+    }
 
     UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-    source.registerCorsConfiguration("/**", config);
+    source.registerCorsConfiguration("/api/**", config);
     return new CorsFilter(source);
   }
 

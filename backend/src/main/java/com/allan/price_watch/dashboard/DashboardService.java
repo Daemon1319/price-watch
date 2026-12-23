@@ -11,10 +11,10 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.allan.price_watch.dashboard.dto.DashboardSummaryResponse;
 import com.allan.price_watch.dashboard.dto.DashboardSummaryResponse.PriceDropEntry;
@@ -25,7 +25,7 @@ import com.allan.price_watch.product.ProductHealth;
 import com.allan.price_watch.trackeditem.entity.TrackedItem;
 import com.allan.price_watch.trackeditem.repository.TrackedItemRepository;
 
-/** Builds the cached dashboard summary for a user. */
+/** Builds the dashboard summary for a user directly from Postgres. */
 @Service
 public class DashboardService {
 
@@ -44,8 +44,7 @@ public class DashboardService {
     this.outboxEventRepository = outboxEventRepository;
   }
 
-  /** Returns tracked count, recent price drops, and unhealthy product count. */
-  @Cacheable(value = "dashboardSummary", key = "#userId")
+  @Transactional(readOnly = true)
   public DashboardSummaryResponse getSummary(UUID userId) {
     long totalTrackedItems = trackedItemRepository.countByUserId(userId);
 
@@ -58,11 +57,14 @@ public class DashboardService {
     return new DashboardSummaryResponse(totalTrackedItems, recentPriceDrops, unhealthyCount);
   }
 
-  /** Maps recent PRICE_DROP outbox events to dashboard entries. */
   private List<PriceDropEntry> buildRecentPriceDrops(UUID userId) {
     Map<UUID, UUID> trackedItemIdByProductId = trackedItemRepository
         .findByUserId(userId, Pageable.unpaged()).stream()
         .collect(Collectors.toMap(ti -> ti.getProduct().getId(), TrackedItem::getId, (a, b) -> a));
+
+    if (trackedItemIdByProductId.isEmpty()) {
+      return List.of();
+    }
 
     List<OutboxEvent> events = outboxEventRepository.findRecentPriceDropsForUser(
         userId, Instant.now().minus(RECENT_WINDOW), PageRequest.of(0, RECENT_PRICE_DROPS_LIMIT));
@@ -73,25 +75,23 @@ public class DashboardService {
         .toList();
   }
 
-  /** Converts one outbox price-drop row into a dashboard entry, or null if invalid. */
   private PriceDropEntry toPriceDropEntry(OutboxEvent event, Map<UUID, UUID> trackedItemIdByProductId) {
     Map<String, Object> payload = event.getPayload();
     if (payload == null) {
-      log.warn("Skipping outbox event {} — null payload", event.getId());
+      log.warn("Skipping price-drop event {} — null payload", event.getId());
       return null;
     }
 
     UUID productId = event.getProduct().getId();
     UUID trackedItemId = trackedItemIdByProductId.get(productId);
     if (trackedItemId == null) {
-      // User may have untracked after the drop.
       return null;
     }
 
     BigDecimal oldPrice = toBigDecimal(payload.get(OutboxPayloadKeys.OLD_PRICE));
     BigDecimal newPrice = toBigDecimal(payload.get(OutboxPayloadKeys.NEW_PRICE));
     if (oldPrice == null || newPrice == null) {
-      log.warn("Skipping outbox event {} — missing price keys", event.getId());
+      log.warn("Skipping price-drop event {} — missing price keys", event.getId());
       return null;
     }
 

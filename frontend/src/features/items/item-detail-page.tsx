@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { FormEvent, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   CartesianGrid,
   Line,
@@ -53,8 +53,8 @@ import type {
 import { useRetryCooldown } from "@/lib/hooks/use-retry-cooldown";
 
 function ItemDetailContent() {
-  const params = useParams();
-  const id = String(params.id);
+  const searchParams = useSearchParams();
+  const id = searchParams.get("id") || "";
   const router = useRouter();
 
   const [item, setItem] = useState<TrackedItem | null>(null);
@@ -76,6 +76,11 @@ function ItemDetailContent() {
   const saveBlocked = saving || saveCooldown > 0;
 
   const load = useCallback(async () => {
+    if (!id) {
+      setError(new Error("Missing tracked item ID."));
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -195,12 +200,8 @@ function ItemDetailContent() {
     setCheckHint(null);
     try {
       await requestProductCheck(item.productId);
-      setCheckHint(
-        "Check queued. Price and image update in a few seconds.",
-      );
-      window.setTimeout(() => {
-        void load();
-      }, 4000);
+      await load();
+      setCheckHint("Price and stock refreshed.");
     } catch (err) {
       setError(err);
     } finally {
@@ -255,7 +256,7 @@ function ItemDetailContent() {
             >
               {checking ? (
                 <>
-                  <Spinner /> Queuing…
+                  <Spinner /> Refreshing…
                 </>
               ) : (
                 "Refresh now"
@@ -616,7 +617,16 @@ function ItemDetailContent() {
 export default function ItemDetailPage() {
   return (
     <RequireAuth>
-      <ItemDetailContent />
+      <Suspense
+        fallback={
+          <div className="space-y-4">
+            <Skeleton className="h-10 w-2/3" />
+            <Skeleton className="h-48" />
+          </div>
+        }
+      >
+        <ItemDetailContent />
+      </Suspense>
     </RequireAuth>
   );
 }

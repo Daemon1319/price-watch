@@ -283,13 +283,11 @@ function ItemsContent() {
     try {
       const res = await requestCheckAllProducts();
       setCheckAllHint(
-        res.queued === 0
-          ? "No active items to refresh."
-          : `Queued ${res.queued} product${res.queued === 1 ? "" : "s"}. Prices update in the background (about 1 hour cooldown before next full refresh).`,
+        res.checked === 0
+          ? "All active items were already checked recently."
+          : `Refreshed ${res.checked} product${res.checked === 1 ? "" : "s"}.`,
       );
-      window.setTimeout(() => {
-        void load();
-      }, 5000);
+      await load();
     } catch (err) {
       setError(err);
     } finally {
@@ -312,7 +310,7 @@ function ItemsContent() {
             >
               {checkingAll ? (
                 <>
-                  <Spinner /> Queuing…
+                  <Spinner /> Refreshing…
                 </>
               ) : (
                 "Refresh all prices"
@@ -560,7 +558,7 @@ function ItemsContent() {
               return (
                 <li key={item.id}>
                   <Link
-                    href={`/items/${item.id}`}
+                    href={`/items/detail?id=${item.id}`}
                     className={
                       unhealthy
                         ? "flex items-center gap-3 border-l-4 border-l-[var(--danger)] bg-[var(--danger-soft)]/30 px-4 py-3.5 transition-colors hover:bg-[var(--danger-soft)]/50 sm:gap-4 sm:px-5 sm:py-4"

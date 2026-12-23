@@ -11,25 +11,8 @@ import org.springframework.data.repository.query.Param;
 
 import com.allan.price_watch.notification.entity.OutboxEvent;
 
-/** Queries for outbox relay and dashboard price-drop history. */
+/** Queries for dashboard price-drop history. */
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
-
-  /** Oldest unpublished events for the outbox relay poll. */
-  @Query("""
-      select oe from OutboxEvent oe
-      join fetch oe.product
-      where oe.publishedAt is null
-      order by oe.createdAt asc
-      """)
-  List<OutboxEvent> findByPublishedAtIsNullOrderByCreatedAtAsc(Pageable pageable);
-
-  /** Reloads one event with product for publish-and-mark. */
-  @Query("""
-      select oe from OutboxEvent oe
-      join fetch oe.product
-      where oe.id = :id
-      """)
-  java.util.Optional<OutboxEvent> findByIdWithProduct(@Param("id") UUID id);
 
   /** Recent price drops for products the user tracks. */
   @Query("""

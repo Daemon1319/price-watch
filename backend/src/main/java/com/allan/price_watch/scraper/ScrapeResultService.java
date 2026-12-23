@@ -2,15 +2,14 @@ package com.allan.price_watch.scraper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.allan.price_watch.notification.NotificationService.TriggeredAlert;
 import com.allan.price_watch.notification.OutboxPayloadKeys;
 import com.allan.price_watch.notification.entity.OutboxEvent;
 import com.allan.price_watch.notification.entity.OutboxEventType;
@@ -22,41 +21,32 @@ import com.allan.price_watch.product.entity.StockStatus;
 import com.allan.price_watch.product.repository.ProductRepository;
 import com.allan.price_watch.trackeditem.entity.PriceHistory;
 import com.allan.price_watch.trackeditem.repository.PriceHistoryRepository;
-import com.allan.price_watch.trackeditem.repository.TrackedItemRepository;
 
-import io.micrometer.core.instrument.MeterRegistry;
-
-/** Persists scrape outcomes: product update, price history, and outbox events. */
+/** Persists scrape outcomes: product snapshot, price history, and price-drop event log. */
 @Service
 public class ScrapeResultService {
+
+  public record RecordedSuccess(Product product, List<TriggeredAlert> alerts) {
+  }
 
   private final ProductRepository productRepository;
   private final PriceHistoryRepository priceHistoryRepository;
   private final OutboxEventRepository outboxEventRepository;
-  private final TrackedItemRepository trackedItemRepository;
-  private final CacheManager cacheManager;
-  private final MeterRegistry meterRegistry;
 
   public ScrapeResultService(
       ProductRepository productRepository,
       PriceHistoryRepository priceHistoryRepository,
-      OutboxEventRepository outboxEventRepository,
-      TrackedItemRepository trackedItemRepository,
-      CacheManager cacheManager,
-      MeterRegistry meterRegistry) {
+      OutboxEventRepository outboxEventRepository) {
     this.productRepository = productRepository;
     this.priceHistoryRepository = priceHistoryRepository;
     this.outboxEventRepository = outboxEventRepository;
-    this.trackedItemRepository = trackedItemRepository;
-    this.cacheManager = cacheManager;
-    this.meterRegistry = meterRegistry;
   }
 
-  /** Updates product state and enqueues notifications when price/stock change. */
   @Transactional
-  public void recordSuccess(Product product, ScrapeResult result) {
+  public RecordedSuccess recordSuccess(Product product, ScrapeResult result) {
     BigDecimal oldPrice = product.getLastKnownPrice();
     StockStatus oldStock = product.getLastKnownStockStatus();
+    Instant now = Instant.now();
 
     boolean priceChanged = oldPrice != null && result.price() != null
         && oldPrice.compareTo(result.price()) != 0;
@@ -72,53 +62,56 @@ public class ScrapeResultService {
 
     product.setLastKnownPrice(result.price());
     product.setLastKnownStockStatus(result.stockStatus());
-    product.setLastCheckedAt(Instant.now());
+    product.setLastCheckedAt(now);
     product.setConsecutiveFailures(0);
     product.setLastFailureReason(null);
     product.setLastFailureDetail(null);
-    productRepository.save(product);
+    Product saved = productRepository.save(product);
 
     if ((priceChanged || stockChanged) && result.price() != null) {
       priceHistoryRepository.save(PriceHistory.builder()
-          .product(product)
+          .product(saved)
           .price(result.price())
           .stockStatus(result.stockStatus())
           .build());
     }
 
+    List<TriggeredAlert> alerts = new ArrayList<>(2);
+
     if (priceChanged && result.price() != null && result.price().compareTo(oldPrice) < 0) {
+      Map<String, Object> payload = Map.of(
+          OutboxPayloadKeys.OLD_PRICE, oldPrice,
+          OutboxPayloadKeys.NEW_PRICE, result.price());
       outboxEventRepository.save(OutboxEvent.builder()
-          .product(product)
+          .product(saved)
           .eventType(OutboxEventType.PRICE_DROP)
-          .payload(Map.of(
-              OutboxPayloadKeys.OLD_PRICE, oldPrice,
-              OutboxPayloadKeys.NEW_PRICE, result.price()))
+          .payload(payload)
+          .publishedAt(now)
           .build());
+      alerts.add(new TriggeredAlert(OutboxEventType.PRICE_DROP, payload));
     }
 
     boolean restocked = oldStock != StockStatus.IN_STOCK && result.stockStatus() == StockStatus.IN_STOCK;
     if (restocked) {
       outboxEventRepository.save(OutboxEvent.builder()
-          .product(product)
+          .product(saved)
           .eventType(OutboxEventType.RESTOCK)
           .payload(Map.of())
+          .publishedAt(now)
           .build());
+      alerts.add(new TriggeredAlert(OutboxEventType.RESTOCK, Map.of()));
     }
 
-    invalidateDashboardCaches(product.getId());
-    meterRegistry.counter("scrape.success", "site", product.getSite().name()).increment();
+    return new RecordedSuccess(saved, alerts);
   }
 
-  /** Records a classified scrape failure and may park the product as unhealthy. */
   @Transactional
-  public void recordFailure(Product product, ScrapeFailureReason reason, String detail) {
+  public Product recordFailure(Product product, ScrapeFailureReason reason, String detail) {
     ScrapeFailureReason effective = reason != null ? reason : ScrapeFailureReason.UNKNOWN;
     int increment = ProductHealth.failureIncrement(effective);
-    int next = product.getConsecutiveFailures() + increment;
-    if (next > ProductHealth.UNHEALTHY_FAILURE_THRESHOLD) {
-      next = ProductHealth.UNHEALTHY_FAILURE_THRESHOLD;
-    }
-    // Permanent: jump to threshold so scheduler stops immediately.
+    int next = Math.min(
+        ProductHealth.UNHEALTHY_FAILURE_THRESHOLD,
+        product.getConsecutiveFailures() + increment);
     if (effective.isPermanent()) {
       next = ProductHealth.UNHEALTHY_FAILURE_THRESHOLD;
     }
@@ -127,13 +120,7 @@ public class ScrapeResultService {
     product.setLastFailureReason(effective);
     product.setLastFailureDetail(truncateDetail(detail));
     product.setLastCheckedAt(Instant.now());
-    productRepository.save(product);
-
-    invalidateDashboardCaches(product.getId());
-    meterRegistry.counter(
-        "scrape.failure",
-        "site", product.getSite().name(),
-        "reason", effective.name()).increment();
+    return productRepository.save(product);
   }
 
   private static String truncateDetail(String detail) {
@@ -144,7 +131,6 @@ public class ScrapeResultService {
     return trimmed.length() <= 500 ? trimmed : trimmed.substring(0, 500);
   }
 
-  /** Copies color/size codes and display names from a scrape when present. */
   static void applyVariantFields(Product product, ScrapeResult result) {
     if (result.colorCode() != null) {
       product.setColorCode(result.colorCode());
@@ -157,18 +143,6 @@ public class ScrapeResultService {
     }
     if (result.sizeName() != null) {
       product.setSizeName(result.sizeName());
-    }
-  }
-
-  /** Evicts dashboard summary cache for every user tracking this product. */
-  private void invalidateDashboardCaches(UUID productId) {
-    Cache cache = cacheManager.getCache("dashboardSummary");
-    if (cache == null || productId == null) {
-      return;
-    }
-    List<UUID> userIds = trackedItemRepository.findUserIdsByProductId(productId);
-    for (UUID userId : userIds) {
-      cache.evict(userId);
     }
   }
 }

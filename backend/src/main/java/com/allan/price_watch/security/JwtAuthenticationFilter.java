@@ -11,21 +11,25 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import com.allan.price_watch.auth.AuthCookieService;
+
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
-/** Populates SecurityContext from a Bearer JWT when present and valid. */
+/** Populates SecurityContext from the HttpOnly session cookie (or Bearer header fallback). */
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
   private static final String BEARER_PREFIX = "Bearer ";
 
   private final JwtService jwtService;
+  private final AuthCookieService authCookieService;
 
-  public JwtAuthenticationFilter(JwtService jwtService) {
+  public JwtAuthenticationFilter(JwtService jwtService, AuthCookieService authCookieService) {
     this.jwtService = jwtService;
+    this.authCookieService = authCookieService;
   }
 
   @Override
@@ -34,21 +38,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
       @NonNull HttpServletResponse response,
       @NonNull FilterChain filterChain) throws ServletException, IOException {
 
-    String authHeader = request.getHeader("Authorization");
-
-    if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
-      filterChain.doFilter(request, response);
-      return;
+    String token = authCookieService.readSessionCookie(request);
+    if (token == null) {
+      String authHeader = request.getHeader("Authorization");
+      if (authHeader != null && authHeader.startsWith(BEARER_PREFIX)) {
+        token = authHeader.substring(BEARER_PREFIX.length());
+      }
     }
 
-    String token = authHeader.substring(BEARER_PREFIX.length());
-
-    if (jwtService.isTokenValid(token)) {
+    if (token != null && jwtService.isTokenValid(token)) {
       UUID userId = jwtService.extractUserId(token);
-
       Authentication authentication = new UsernamePasswordAuthenticationToken(
           userId, null, AuthorityUtils.NO_AUTHORITIES);
-
       SecurityContextHolder.getContext().setAuthentication(authentication);
     }
 

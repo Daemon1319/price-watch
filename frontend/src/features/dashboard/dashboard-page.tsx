@@ -120,7 +120,7 @@ function DashboardContent() {
                 {data.recentPriceDrops.map((drop) => (
                   <li key={`${drop.trackedItemId}-${drop.changedAt}`}>
                     <Link
-                      href={`/items/${drop.trackedItemId}`}
+                      href={`/items/detail?id=${drop.trackedItemId}`}
                       className="flex flex-col gap-2 px-4 py-4 transition-colors hover:bg-[var(--surface-muted)]/60 sm:flex-row sm:items-center sm:justify-between sm:px-5"
                     >
                       <div className="min-w-0">

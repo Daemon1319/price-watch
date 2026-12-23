@@ -1,0 +1,16 @@
+.git
+.github
+.vscode
+.vercel
+**/node_modules
+**/target
+**/.next
+**/out
+**/dist
+**/.env
+**/.env.*
+**/logs
+**/*.log
+**/*.pid
+**/postman
+**/run-local-cloud*.ps1
