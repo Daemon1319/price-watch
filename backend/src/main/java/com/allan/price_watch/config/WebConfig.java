@@ -10,8 +10,6 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
-import com.allan.price_watch.auth.AuthCookieProperties;
-
 /** Web configuration: properties and optional CORS for local Next.js dev server (:3000 -> :8080). */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties({
@@ -22,22 +20,21 @@ public class WebConfig {
 
   @Bean
   public CorsFilter corsFilter(CorsProperties props) {
-    CorsConfiguration config = new CorsConfiguration();
+    UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
     String raw = props.allowedOrigins() != null ? props.allowedOrigins() : "";
     List<String> origins = java.util.Arrays.stream(raw.split(","))
         .map(String::trim)
         .filter(s -> !s.isEmpty())
         .toList();
     if (!origins.isEmpty()) {
+      CorsConfiguration config = new CorsConfiguration();
       config.setAllowedOrigins(origins);
       config.setAllowCredentials(true);
       config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
       config.setAllowedHeaders(List.of("*"));
       config.setExposedHeaders(List.of("Retry-After"));
+      source.registerCorsConfiguration("/api/**", config);
     }
-
-    UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-    source.registerCorsConfiguration("/api/**", config);
     return new CorsFilter(source);
   }
 
