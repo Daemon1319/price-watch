@@ -112,11 +112,12 @@ class TrackedItemRepositoryTest {
         .build());
   }
 
-  // ─── findDistinctActiveHealthyProductIds ──────────────────────────────────
+  // ─── findDistinctActiveHealthyStaleProductIds ─────────────────────────────
 
   @Test
-  void activeHealthyQueryExcludesUnhealthyAndPaused() {
-    List<UUID> ids = trackedItemRepository.findDistinctActiveHealthyProductIds(5);
+  void activeHealthyStaleQueryExcludesUnhealthyAndPaused() {
+    List<UUID> ids = trackedItemRepository.findDistinctActiveHealthyStaleProductIds(
+        5, Instant.now().plusSeconds(60));
 
     assertTrue(ids.contains(healthyProduct.getId()),
         "healthy ACTIVE product should be included");

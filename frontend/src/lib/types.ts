@@ -4,7 +4,6 @@ export type StockStatus = "IN_STOCK" | "OUT_OF_STOCK" | "UNKNOWN";
 
 export type TrackedItemStatus = "ACTIVE" | "PAUSED";
 
-/** Why the last scrape failed (product parked or still retrying). */
 export type ScrapeFailureReason =
   | "NETWORK"
   | "HTTP_4XX"
@@ -14,12 +13,9 @@ export type ScrapeFailureReason =
   | "PARSE"
   | "UNKNOWN";
 
-/** Access JWT + opaque refresh (also set as HttpOnly cookie when same-site). */
-export interface LoginResponse {
-  accessToken: string;
-  expiresIn: number;
-  /** Present so cross-origin SPAs can refresh when cookies are not sent. */
-  refreshToken?: string | null;
+export interface AuthUser {
+  id: string;
+  email: string;
 }
 
 export interface ProblemDetail {
@@ -48,10 +44,8 @@ export interface TrackedItem {
   lastKnownPrice: number | null;
   lastKnownStockStatus: StockStatus | null;
   thumbnailUrl: string | null;
-  /** Uniqlo color code, e.g. COL09 */
   colorCode: string | null;
   colorName: string | null;
-  /** Uniqlo size code, e.g. SMA004 or INS029 */
   sizeCode: string | null;
   sizeName: string | null;
   priceThreshold: number | null;
@@ -66,9 +60,7 @@ export interface TrackedItem {
 
 export interface CreateTrackedItemRequest {
   url: string;
-  /** Required for Uniqlo — e.g. COL09 or bare 09 */
   colorCode?: string | null;
-  /** Required for Uniqlo — e.g. SMA004 (M) or INS029 (29") */
   sizeCode?: string | null;
   priceThreshold?: number | null;
   notifyOnRestockOnly: boolean;
@@ -98,7 +90,6 @@ export interface Product {
   lastFailureDetail?: string | null;
 }
 
-/** GET /api/v1/products/variants?url=… — pick a SKU before tracking. */
 export interface ProductVariantsResponse {
   productName: string | null;
   productId: string | null;

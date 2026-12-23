@@ -1,12 +1,12 @@
 package com.allan.price_watch.security;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.jspecify.annotations.NonNull;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -15,38 +15,54 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import io.github.bucket4j.Bucket;
 import io.github.bucket4j.BucketConfiguration;
-import io.github.bucket4j.distributed.proxy.ProxyManager;
+import io.github.bucket4j.Bandwidth;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
-/** Redis rate limiter: per-user when authenticated, per-IP otherwise. */
+/** In-memory Bucket4j rate limiter for /api/** requests (per-user or per-IP). */
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
 
-  private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
+  private static final long STALE_BUCKET_MS = 5 * 60 * 1000L;
+  private static final int MAX_BUCKETS = 10_000;
 
-  private final ProxyManager<String> proxyManager;
-  private final Supplier<BucketConfiguration> apiConfigurationSupplier;
-  private final Supplier<BucketConfiguration> authConfigurationSupplier;
+  private record BucketEntry(Bucket bucket, volatile_long lastTouched) {
+  }
+
+  private static final class volatile_long {
+    volatile long value;
+
+    volatile_long(long value) {
+      this.value = value;
+    }
+  }
+
+  private final BucketConfiguration apiConfiguration;
+  private final BucketConfiguration authConfiguration;
   private final ClientIpResolver clientIpResolver;
+  private final ConcurrentHashMap<String, BucketEntry> buckets = new ConcurrentHashMap<>();
+  private final AtomicLong lastCleanupMs = new AtomicLong(0);
 
   public RateLimitFilter(
-      ProxyManager<String> proxyManager,
       @Qualifier("apiRateLimitConfiguration") BucketConfiguration apiRateLimitConfiguration,
       @Qualifier("authRateLimitConfiguration") BucketConfiguration authRateLimitConfiguration,
       ClientIpResolver clientIpResolver) {
-    this.proxyManager = proxyManager;
-    this.apiConfigurationSupplier = () -> apiRateLimitConfiguration;
-    this.authConfigurationSupplier = () -> authRateLimitConfiguration;
+    this.apiConfiguration = apiRateLimitConfiguration;
+    this.authConfiguration = authRateLimitConfiguration;
     this.clientIpResolver = clientIpResolver;
   }
 
   @Override
   protected boolean shouldNotFilter(@NonNull HttpServletRequest request) {
-    return "OPTIONS".equalsIgnoreCase(request.getMethod());
+    if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+      return true;
+    }
+    String path = normalizedPath(request);
+    return !path.startsWith("/api/") || path.startsWith("/api/v1/cron/");
   }
 
   @Override
@@ -55,48 +71,66 @@ public class RateLimitFilter extends OncePerRequestFilter {
       @NonNull HttpServletResponse response,
       @NonNull FilterChain filterChain) throws ServletException, IOException {
 
-    boolean authEndpoint = isStrictAuthEndpoint(request);
-    String key = rateLimitKey(request, authEndpoint);
-    Supplier<BucketConfiguration> config = authEndpoint
-        ? authConfigurationSupplier
-        : apiConfigurationSupplier;
+    long now = Instant.now().toEpochMilli();
+    evictStaleIfNeeded(now);
 
-    try {
-      var bucket = proxyManager.builder().build(key, config);
-      if (!bucket.tryConsume(1)) {
-        response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setHeader("Retry-After", "60");
-        response.getWriter().write("{\"title\":\"Too Many Requests\",\"status\":429}");
-        return;
+    boolean authEndpoint = isStrictAuthEndpoint(request);
+    String key = (authEndpoint ? "auth:" : "api:") + resolveClientKey(request);
+    BucketConfiguration config = authEndpoint ? authConfiguration : apiConfiguration;
+
+    BucketEntry entry = buckets.compute(key, (k, existing) -> {
+      if (existing != null) {
+        existing.lastTouched().value = now;
+        return existing;
       }
-    } catch (RuntimeException e) {
-      // Fail open if Redis is unavailable.
-      log.warn("Rate limit check failed for {}; allowing request: {}", key, e.getMessage());
+      var builder = Bucket.builder();
+      for (Bandwidth limit : config.getBandwidths()) {
+        builder.addLimit(limit);
+      }
+      return new BucketEntry(builder.build(), new volatile_long(now));
+    });
+
+    if (!entry.bucket().tryConsume(1)) {
+      response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+      response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+      response.setHeader("Retry-After", "60");
+      response.setHeader("Cache-Control", "no-store");
+      response.getWriter().write("{\"title\":\"Too Many Requests\",\"status\":429}");
+      return;
     }
 
     filterChain.doFilter(request, response);
   }
 
-  /** True for login/register, which use a stricter rate-limit bucket. */
+  private void evictStaleIfNeeded(long now) {
+    long prev = lastCleanupMs.get();
+    if (buckets.size() < MAX_BUCKETS && now - prev < STALE_BUCKET_MS) {
+      return;
+    }
+    if (!lastCleanupMs.compareAndSet(prev, now)) {
+      return;
+    }
+    buckets.entrySet().removeIf(e -> now - e.getValue().lastTouched().value > STALE_BUCKET_MS);
+  }
+
   static boolean isStrictAuthEndpoint(HttpServletRequest request) {
     if (!"POST".equalsIgnoreCase(request.getMethod())) {
       return false;
     }
-    String path = request.getRequestURI();
-    if (path == null) {
-      return false;
-    }
-    String context = request.getContextPath();
-    if (context != null && !context.isEmpty() && path.startsWith(context)) {
-      path = path.substring(context.length());
-    }
+    String path = normalizedPath(request);
     return "/api/v1/auth/login".equals(path) || "/api/v1/auth/register".equals(path);
   }
 
-  private String rateLimitKey(HttpServletRequest request, boolean authEndpoint) {
-    String prefix = authEndpoint ? "rate-limit:auth:" : "rate-limit:";
-    return prefix + resolveClientKey(request);
+  private static String normalizedPath(HttpServletRequest request) {
+    String path = request.getRequestURI();
+    if (path == null) {
+      return "";
+    }
+    String context = request.getContextPath();
+    if (context != null && !context.isEmpty() && path.startsWith(context)) {
+      return path.substring(context.length());
+    }
+    return path;
   }
 
   private String resolveClientKey(HttpServletRequest request) {

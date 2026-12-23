@@ -1,5 +1,6 @@
 package com.allan.price_watch.product.dto;
 
-/** Result of queuing scrapes for every ACTIVE product the user tracks. */
-public record ManualCheckAllResponse(int queued) {
+/** Response for POST /api/v1/products/check-all. */
+public record ManualCheckAllResponse(
+    int checked) {
 }

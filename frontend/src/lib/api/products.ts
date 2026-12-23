@@ -6,11 +6,6 @@ import type {
   ProductVariantsResponse,
 } from "@/lib/types";
 
-export function getProduct(id: string) {
-  return apiFetch<Product>(`/api/v1/products/${id}`);
-}
-
-/** Lists Uniqlo color/size SKUs for a product URL (no product row created). */
 export function listProductVariants(url: string) {
   const q = new URLSearchParams({ url });
   return apiFetch<ProductVariantsResponse>(
@@ -39,16 +34,14 @@ export function reenableChecks(id: string) {
   });
 }
 
-/** Queues an immediate scrape (202). Rate limited 15m/product, 20/user/hour. */
 export function requestProductCheck(id: string) {
   return apiFetch<Product>(`/api/v1/products/${id}/check`, {
     method: "POST",
   });
 }
 
-/** Queues scrapes for all ACTIVE tracked products (202). Cooldown 1h per user. */
 export function requestCheckAllProducts() {
-  return apiFetch<{ queued: number }>(`/api/v1/products/check-all`, {
+  return apiFetch<{ checked: number }>(`/api/v1/products/check-all`, {
     method: "POST",
   });
 }

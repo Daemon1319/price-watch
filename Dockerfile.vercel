@@ -1,0 +1,28 @@
+# One origin for Next.js static frontend, HttpOnly session cookie, and the Spring Boot API.
+FROM node:24-bookworm-slim AS frontend
+WORKDIR /frontend
+ENV NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_API_BASE_URL=""
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM eclipse-temurin:21-jdk AS backend
+WORKDIR /build
+COPY backend/.mvn/ ./.mvn/
+COPY backend/mvnw backend/pom.xml ./
+RUN chmod +x mvnw && ./mvnw -B -q dependency:go-offline
+COPY backend/src/ ./src/
+RUN ./mvnw -B -DskipTests package
+
+FROM eclipse-temurin:21-jre
+RUN groupadd --system spring && useradd --system --gid spring --create-home spring
+WORKDIR /app
+ENV SPRING_PROFILES_ACTIVE=prod \
+    PORT=8080 \
+    JAVA_TOOL_OPTIONS="-XX:+TieredCompilation -XX:TieredStopAtLevel=1 -XX:MaxRAMPercentage=75.0"
+COPY --from=backend --chown=spring:spring /build/target/*.jar ./app.jar
+COPY --from=frontend --chown=spring:spring /frontend/out/ ./static/
+USER spring
+EXPOSE 8080
+CMD ["java", "-jar", "/app/app.jar"]

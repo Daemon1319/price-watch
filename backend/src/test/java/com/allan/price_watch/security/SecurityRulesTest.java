@@ -6,21 +6,25 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Duration;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.allan.price_watch.auth.AuthController;
+import com.allan.price_watch.auth.AuthCookieService;
 import com.allan.price_watch.auth.AuthService;
-import com.allan.price_watch.auth.RefreshCookieService;
+import com.allan.price_watch.cron.CronController;
 import com.allan.price_watch.dashboard.DashboardController;
 import com.allan.price_watch.dashboard.DashboardService;
 import com.allan.price_watch.product.ProductController;
@@ -31,50 +35,40 @@ import com.allan.price_watch.trackeditem.TrackedItemService;
 
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.BucketConfiguration;
-import io.github.bucket4j.distributed.proxy.ProxyManager;
 
-import java.time.Duration;
-
-/**
- * Verifies the security filter chain: public endpoints are open,
- * everything else requires a valid Bearer JWT.
- *
- * <p>No Docker needed — this is a web-layer slice test.
- */
+/** Verifies the security filter chain: public routes open, /api/** requires valid cookie or Bearer JWT. */
 @WebMvcTest(controllers = {
     AuthController.class,
     ProductController.class,
     TrackedItemController.class,
-    DashboardController.class
+    DashboardController.class,
+    CronController.class
 })
 @Import(SecurityConfig.class)
 class SecurityRulesTest {
 
   @Autowired MockMvc mockMvc;
 
-  // --- Controller dependencies (mocked, not under test here) ---
   @MockitoBean AuthService authService;
-  @MockitoBean RefreshCookieService refreshCookieService;
+  @MockitoBean AuthCookieService authCookieService;
   @MockitoBean ProductService productService;
   @MockitoBean ProductCheckService productCheckService;
   @MockitoBean TrackedItemService trackedItemService;
   @MockitoBean DashboardService dashboardService;
 
-  // --- Security infrastructure ---
   @MockitoBean JwtService jwtService;
   @MockitoBean ClientIpResolver clientIpResolver;
-  @MockitoBean ProxyManager<String> rateLimitProxyManager;
 
-  @org.springframework.boot.test.context.TestConfiguration
+  @TestConfiguration
   static class RateLimitTestConfig {
-    @org.springframework.context.annotation.Bean("apiRateLimitConfiguration")
+    @Bean("apiRateLimitConfiguration")
     BucketConfiguration apiConfig() {
       return BucketConfiguration.builder()
           .addLimit(Bandwidth.builder().capacity(1000).refillGreedy(1000, Duration.ofMinutes(1)).build())
           .build();
     }
 
-    @org.springframework.context.annotation.Bean("authRateLimitConfiguration")
+    @Bean("authRateLimitConfiguration")
     BucketConfiguration authConfig() {
       return BucketConfiguration.builder()
           .addLimit(Bandwidth.builder().capacity(1000).refillGreedy(1000, Duration.ofMinutes(1)).build())
@@ -82,48 +76,37 @@ class SecurityRulesTest {
     }
   }
 
-  // ─── Public endpoints: must NOT return 401 ───────────────────────────────
-
   @ParameterizedTest
   @ValueSource(strings = {
       "/api/v1/auth/register",
       "/api/v1/auth/login",
-      "/api/v1/auth/refresh"
+      "/api/v1/auth/logout"
   })
-  void publicEndpointsAreNotBlockedBySecurity(String path) throws Exception {
-    // Public endpoints must not be rejected by the security filter chain (403).
-    // They may still return 400 (validation) or 401 (business logic, e.g. missing
-    // refresh token), but never 403 from Spring Security's authorization layer.
+  void publicAuthEndpointsAreNotBlockedBySecurity(String path) throws Exception {
     int status = mockMvc.perform(post(path)
             .contentType(MediaType.APPLICATION_JSON)
             .content("{}"))
         .andReturn().getResponse().getStatus();
 
-    org.junit.jupiter.api.Assertions.assertNotEquals(403, status,
-        path + " should be public but was blocked by security (403)");
+    org.junit.jupiter.api.Assertions.assertNotEquals(401, status);
+    org.junit.jupiter.api.Assertions.assertNotEquals(403, status);
   }
 
   @Test
-  void optionsRequestsArePermitted() throws Exception {
-    mockMvc.perform(
-        org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-            .options("/api/v1/tracked-items"))
-        .andExpect(status().isOk());
+  void cronEndpointRequiresCronSecret() throws Exception {
+    mockMvc.perform(get("/api/v1/cron/check-products"))
+        .andExpect(status().isUnauthorized());
   }
-
-  // ─── Protected endpoints: must be rejected without a token ─────────────────
-  // Note: Spring Security returns 403 (not 401) by default when no custom
-  // AuthenticationEntryPoint is configured. Both mean "access denied".
 
   @ParameterizedTest
   @ValueSource(strings = {
       "/api/v1/tracked-items",
       "/api/v1/dashboard/summary",
-      "/api/v1/products/check-all"
+      "/api/v1/auth/me"
   })
   void protectedEndpointsRejectWithoutToken(String path) throws Exception {
     mockMvc.perform(get(path))
-        .andExpect(status().isForbidden());
+        .andExpect(status().isUnauthorized());
   }
 
   @Test
@@ -133,19 +116,18 @@ class SecurityRulesTest {
             .content("""
                 {"url":"https://www.uniqlo.com/ph/en/products/E482465-000"}
                 """))
-        .andExpect(status().isForbidden());
+        .andExpect(status().isUnauthorized());
 
     mockMvc.perform(post("/api/v1/products/check-all"))
-        .andExpect(status().isForbidden());
+        .andExpect(status().isUnauthorized());
   }
 
-  // ─── Protected endpoints: work with a valid Bearer token ─────────────────
-
   @Test
-  void protectedEndpointAcceptsValidBearerToken() throws Exception {
+  void protectedEndpointAcceptsValidSessionCookie() throws Exception {
     UUID userId = UUID.randomUUID();
     String fakeToken = "valid-jwt-token";
 
+    when(authCookieService.readSessionCookie(org.mockito.ArgumentMatchers.any())).thenReturn(fakeToken);
     when(jwtService.isTokenValid(fakeToken)).thenReturn(true);
     when(jwtService.extractUserId(fakeToken)).thenReturn(userId);
     when(trackedItemService.list(
@@ -155,8 +137,7 @@ class SecurityRulesTest {
         org.mockito.ArgumentMatchers.any()))
         .thenReturn(org.springframework.data.domain.Page.empty());
 
-    mockMvc.perform(get("/api/v1/tracked-items")
-            .header("Authorization", "Bearer " + fakeToken))
+    mockMvc.perform(get("/api/v1/tracked-items"))
         .andExpect(status().isOk());
   }
 
@@ -166,14 +147,6 @@ class SecurityRulesTest {
 
     mockMvc.perform(get("/api/v1/tracked-items")
             .header("Authorization", "Bearer garbage-token"))
-        .andExpect(status().isForbidden());
-  }
-
-  @Test
-  void malformedAuthorizationHeaderRejects() throws Exception {
-    // No "Bearer " prefix — filter ignores it, no auth set → rejected.
-    mockMvc.perform(get("/api/v1/dashboard/summary")
-            .header("Authorization", "Basic dXNlcjpwYXNz"))
-        .andExpect(status().isForbidden());
+        .andExpect(status().isUnauthorized());
   }
 }

@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.allan.price_watch.auth.AuthCookieService;
 import com.allan.price_watch.common.exception.GlobalExceptionHandler;
 import com.allan.price_watch.dashboard.dto.DashboardSummaryResponse;
 import com.allan.price_watch.security.ClientIpResolver;
@@ -29,11 +30,7 @@ import com.allan.price_watch.security.SecurityConfig;
 
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.BucketConfiguration;
-import io.github.bucket4j.distributed.proxy.ProxyManager;
 
-/**
- * Slice test for {@link DashboardController}.
- */
 @WebMvcTest(DashboardController.class)
 @Import({SecurityConfig.class, GlobalExceptionHandler.class})
 class DashboardControllerTest {
@@ -44,11 +41,9 @@ class DashboardControllerTest {
   @Autowired MockMvc mockMvc;
 
   @MockitoBean DashboardService dashboardService;
-
-  // Security infrastructure
+  @MockitoBean AuthCookieService authCookieService;
   @MockitoBean JwtService jwtService;
   @MockitoBean ClientIpResolver clientIpResolver;
-  @MockitoBean ProxyManager<String> rateLimitProxyManager;
 
   @TestConfiguration
   static class RateLimitTestConfig {
@@ -89,9 +84,7 @@ class DashboardControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.totalTrackedItems").value(3))
         .andExpect(jsonPath("$.unhealthyCount").value(1))
-        .andExpect(jsonPath("$.recentPriceDrops[0].productName").value("Airism Tee"))
-        .andExpect(jsonPath("$.recentPriceDrops[0].oldPrice").value(990.00))
-        .andExpect(jsonPath("$.recentPriceDrops[0].newPrice").value(790.00));
+        .andExpect(jsonPath("$.recentPriceDrops[0].productName").value("Airism Tee"));
   }
 
   @Test

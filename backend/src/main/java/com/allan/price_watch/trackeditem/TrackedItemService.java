@@ -4,7 +4,6 @@ import java.util.Collection;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -49,17 +48,13 @@ public class TrackedItemService {
     this.maxItemsPerUser = maxItemsPerUser;
   }
 
-  /** Tracks a URL for the user (scrape first, then insert the subscription). */
-  @CacheEvict(value = "dashboardSummary", key = "#userId")
   public TrackedItemResponse create(UUID userId, CreateTrackedItemRequest request) {
-    // Keep the long scrape outside a DB transaction. Uniqlo requires color+size.
     Product product = productService.findOrCreateByUrl(
         request.url(), request.colorCode(), request.sizeCode());
 
     return transactionTemplate.execute(status -> insertTrackedItem(userId, product, request));
   }
 
-  /** Inserts a tracked item with limit and duplicate checks. */
   private TrackedItemResponse insertTrackedItem(
       UUID userId, Product product, CreateTrackedItemRequest request) {
     if (trackedItemRepository.existsByUserIdAndProductId(userId, product.getId())) {
@@ -82,19 +77,12 @@ public class TrackedItemService {
     try {
       trackedItem = trackedItemRepository.saveAndFlush(trackedItem);
     } catch (DataIntegrityViolationException e) {
-      // Concurrent create for the same user+product.
       throw new DuplicateTrackingException();
     }
 
     return TrackedItemResponse.from(trackedItem, product);
   }
 
-  /**
-   * Lists the user's tracked items.
-   *
-   * @param unhealthyOnly when true, only items whose product is unhealthy (ignores status filter)
-   * @param statuses optional ACTIVE/PAUSED filter when not unhealthy-only
-   */
   @Transactional(readOnly = true)
   public Page<TrackedItemResponse> list(
       UUID userId,
@@ -114,15 +102,12 @@ public class TrackedItemService {
     return page.map(TrackedItemResponse::from);
   }
 
-  /** Returns one tracked item owned by the user. */
   @Transactional(readOnly = true)
   public TrackedItemResponse get(UUID userId, UUID id) {
     return TrackedItemResponse.from(findOwned(userId, id));
   }
 
-  /** Patches threshold, restock-only flag, and/or status for a tracked item. */
   @Transactional
-  @CacheEvict(value = "dashboardSummary", key = "#userId")
   public TrackedItemResponse update(UUID userId, UUID id, UpdateTrackedItemRequest request) {
     TrackedItem trackedItem = findOwned(userId, id);
 
@@ -139,14 +124,11 @@ public class TrackedItemService {
     return TrackedItemResponse.from(trackedItem);
   }
 
-  /** Deletes a tracked item owned by the user. */
   @Transactional
-  @CacheEvict(value = "dashboardSummary", key = "#userId")
   public void delete(UUID userId, UUID id) {
     trackedItemRepository.delete(findOwned(userId, id));
   }
 
-  /** Loads a tracked item only if it belongs to the given user. */
   private TrackedItem findOwned(UUID userId, UUID id) {
     return trackedItemRepository.findByIdAndUserId(id, userId)
         .orElseThrow(TrackedItemNotFoundException::new);

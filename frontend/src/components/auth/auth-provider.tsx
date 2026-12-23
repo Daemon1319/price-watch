@@ -8,55 +8,31 @@ import {
   useMemo,
   useState,
 } from "react";
-import {
-  clearAccessToken,
-  getAccessExpiresAt,
-  getRefreshToken,
-  isAuthenticated,
-} from "@/lib/auth/session";
 import * as authApi from "@/lib/api/auth";
-import { tryRefresh } from "@/lib/api/client";
+import type { AuthUser } from "@/lib/types";
 
 type AuthContextValue = {
   ready: boolean;
   authenticated: boolean;
+  user: AuthUser | null;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  refreshAuthState: () => void;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-/** Refresh ~60s before access JWT expires so a page reload mid-session still has a valid token. */
-const REFRESH_SKEW_MS = 60_000;
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
-  const [authenticated, setAuthenticated] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
 
-  const refreshAuthState = useCallback(() => {
-    setAuthenticated(isAuthenticated());
-  }, []);
-
-  // On boot: restore access from storage, or rotate via refresh token body.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      try {
-        const ok = await authApi.restoreSession();
-        if (!cancelled) {
-          // If body refresh failed (API briefly down) but we still have tokens, stay signed in.
-          setAuthenticated(ok || isAuthenticated());
-        }
-      } catch {
-        if (!cancelled) {
-          setAuthenticated(isAuthenticated());
-        }
-      } finally {
-        if (!cancelled) {
-          setReady(true);
-        }
+      const current = await authApi.getCurrentUser();
+      if (!cancelled) {
+        setUser(current);
+        setReady(true);
       }
     })();
     return () => {
@@ -64,64 +40,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Background: refresh access before it expires (avoids the "15 min then F5 = logged out" feel).
-  useEffect(() => {
-    if (!authenticated) return;
+  const login = useCallback(async (email: string, password: string) => {
+    const loggedIn = await authApi.login(email, password);
+    setUser(loggedIn);
+  }, []);
 
-    const tick = async () => {
-      if (!getRefreshToken()) return;
-      const exp = getAccessExpiresAt();
-      const msLeft = exp - Date.now();
-      if (exp > 0 && msLeft <= REFRESH_SKEW_MS) {
-        const ok = await tryRefresh();
-        if (ok) {
-          setAuthenticated(true);
-        } else {
-          // If refresh failed but we still have a token, stay; else mark logged out
-          setAuthenticated(isAuthenticated());
-        }
-      }
-    };
-
-    const id = window.setInterval(() => {
-      void tick();
-    }, 30_000);
-    void tick();
-    return () => window.clearInterval(id);
-  }, [authenticated]);
-
-  const login = useCallback(
-    async (email: string, password: string) => {
-      await authApi.login(email, password);
-      refreshAuthState();
-    },
-    [refreshAuthState],
-  );
-
-  const register = useCallback(
-    async (email: string, password: string) => {
-      await authApi.register(email, password);
-      refreshAuthState();
-    },
-    [refreshAuthState],
-  );
+  const register = useCallback(async (email: string, password: string) => {
+    const registered = await authApi.register(email, password);
+    setUser(registered);
+  }, []);
 
   const logout = useCallback(async () => {
     await authApi.logout();
-    clearAccessToken();
-    setAuthenticated(false);
+    setUser(null);
   }, []);
 
   const value = useMemo(
     () => ({
       ready,
-      authenticated,
+      authenticated: user !== null,
+      user,
       login,
       register,
       logout,
-      refreshAuthState,
     }),
-    [ready, authenticated, login, register, logout, refreshAuthState],
+    [ready, user, login, register, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
