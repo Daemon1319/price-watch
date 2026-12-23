@@ -12,7 +12,6 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,7 +21,10 @@ import com.allan.price_watch.notification.OutboxPayloadKeys;
 import com.allan.price_watch.notification.entity.OutboxEvent;
 import com.allan.price_watch.notification.repository.OutboxEventRepository;
 import com.allan.price_watch.product.ProductHealth;
+import com.allan.price_watch.product.entity.Product;
+import com.allan.price_watch.product.entity.StockStatus;
 import com.allan.price_watch.trackeditem.entity.TrackedItem;
+import com.allan.price_watch.trackeditem.entity.TrackedItemStatus;
 import com.allan.price_watch.trackeditem.repository.TrackedItemRepository;
 
 /** Builds the dashboard summary for a user directly from Postgres. */
@@ -46,25 +48,35 @@ public class DashboardService {
 
   @Transactional(readOnly = true)
   public DashboardSummaryResponse getSummary(UUID userId) {
-    long totalTrackedItems = trackedItemRepository.countByUserId(userId);
+    List<TrackedItem> allItems = trackedItemRepository.findByUserId(userId);
+    long totalTrackedItems = allItems.size();
+    long inStockCount = allItems.stream()
+        .filter(ti -> ti.getProduct().getLastKnownStockStatus() == StockStatus.IN_STOCK)
+        .count();
+    long pausedCount = allItems.stream()
+        .filter(ti -> ti.getStatus() == TrackedItemStatus.PAUSED)
+        .count();
+    long unhealthyCount = allItems.stream()
+        .filter(ti -> ti.getProduct().getConsecutiveFailures() >= ProductHealth.UNHEALTHY_FAILURE_THRESHOLD)
+        .count();
 
-    long unhealthyCount = trackedItemRepository
-        .countByUserIdAndProduct_ConsecutiveFailuresGreaterThanEqual(
-            userId, ProductHealth.UNHEALTHY_FAILURE_THRESHOLD);
+    List<PriceDropEntry> recentPriceDrops = buildRecentPriceDrops(userId, allItems);
 
-    List<PriceDropEntry> recentPriceDrops = buildRecentPriceDrops(userId);
-
-    return new DashboardSummaryResponse(totalTrackedItems, recentPriceDrops, unhealthyCount);
+    return new DashboardSummaryResponse(
+        totalTrackedItems,
+        inStockCount,
+        pausedCount,
+        recentPriceDrops,
+        unhealthyCount);
   }
 
-  private List<PriceDropEntry> buildRecentPriceDrops(UUID userId) {
-    Map<UUID, UUID> trackedItemIdByProductId = trackedItemRepository
-        .findByUserId(userId, Pageable.unpaged()).stream()
-        .collect(Collectors.toMap(ti -> ti.getProduct().getId(), TrackedItem::getId, (a, b) -> a));
-
-    if (trackedItemIdByProductId.isEmpty()) {
+  private List<PriceDropEntry> buildRecentPriceDrops(UUID userId, List<TrackedItem> allItems) {
+    if (allItems.isEmpty()) {
       return List.of();
     }
+
+    Map<UUID, UUID> trackedItemIdByProductId = allItems.stream()
+        .collect(Collectors.toMap(ti -> ti.getProduct().getId(), TrackedItem::getId, (a, b) -> a));
 
     List<OutboxEvent> events = outboxEventRepository.findRecentPriceDropsForUser(
         userId, Instant.now().minus(RECENT_WINDOW), PageRequest.of(0, RECENT_PRICE_DROPS_LIMIT));
@@ -82,8 +94,8 @@ public class DashboardService {
       return null;
     }
 
-    UUID productId = event.getProduct().getId();
-    UUID trackedItemId = trackedItemIdByProductId.get(productId);
+    Product product = event.getProduct();
+    UUID trackedItemId = trackedItemIdByProductId.get(product.getId());
     if (trackedItemId == null) {
       return null;
     }
@@ -97,7 +109,10 @@ public class DashboardService {
 
     return new PriceDropEntry(
         trackedItemId,
-        event.getProduct().getName(),
+        product.getName(),
+        product.getThumbnailUrl(),
+        product.getColorName() != null ? product.getColorName() : product.getColorCode(),
+        product.getSizeName() != null ? product.getSizeName() : product.getSizeCode(),
         oldPrice,
         newPrice,
         event.getCreatedAt());

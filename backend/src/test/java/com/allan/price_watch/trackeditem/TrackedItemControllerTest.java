@@ -88,8 +88,8 @@ class TrackedItemControllerTest {
     return new TrackedItemResponse(
         id, UUID.randomUUID(), "Airism Tee",
         "https://www.uniqlo.com/ph/en/products/E482465-000?colorCode=COL60&sizeCode=SMA003",
-        Site.UNIQLO, new BigDecimal("990.00"), StockStatus.IN_STOCK,
-        "https://image.uniqlo.com/thumb.jpg",
+        Site.UNIQLO, new BigDecimal("990.00"), new BigDecimal("790.00"), new BigDecimal("990.00"),
+        StockStatus.IN_STOCK, "https://image.uniqlo.com/thumb.jpg",
         "COL60", "LIGHT BLUE", "SMA003", "S",
         new BigDecimal("800.00"), false, TrackedItemStatus.ACTIVE,
         Instant.now(), Instant.now(), true, null, null);

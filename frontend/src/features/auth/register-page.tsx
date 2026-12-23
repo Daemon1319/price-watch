@@ -47,14 +47,14 @@ export default function RegisterPage() {
   return (
     <div className="flex min-h-[70dvh] flex-col justify-center py-4">
       <div className="mb-6 text-center">
-        <div className="mx-auto mb-3 flex size-12 items-center justify-center rounded-2xl bg-[var(--accent)] text-lg font-bold text-white">
-          P
+        <div className="mx-auto mb-3 flex size-12 items-center justify-center rounded-2xl bg-[var(--accent)] text-base font-black tracking-tighter text-white shadow-sm">
+          PW
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight">
+        <h1 className="text-2xl font-bold tracking-tight">
           Create your account
         </h1>
         <p className="mt-1.5 text-sm text-[var(--muted)]">
-          Password must be 8–72 characters.
+          Use 8–72 characters for your password.
         </p>
       </div>
 

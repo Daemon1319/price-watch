@@ -5,36 +5,35 @@ import { getUserFacingError } from "@/lib/api/errors";
 
 /**
  * When the last error carries retryAfterSeconds (e.g. 429), returns remaining
- * seconds until the user should retry. Used to disable submit buttons.
+ * seconds until the user should retry.
  */
 export function useRetryCooldown(error: unknown): number {
-  const [remaining, setRemaining] = useState(0);
+  const [tick, setTick] = useState<{ err: unknown; remaining: number }>({
+    err: null,
+    remaining: 0,
+  });
 
   useEffect(() => {
-    if (!error) {
-      setRemaining(0);
-      return;
-    }
+    const seconds = error
+      ? (getUserFacingError(error).retryAfterSeconds ?? 0)
+      : 0;
+    if (!error || seconds <= 0) return;
 
-    const { retryAfterSeconds } = getUserFacingError(error);
-    if (retryAfterSeconds == null || retryAfterSeconds <= 0) {
-      setRemaining(0);
-      return;
-    }
-
-    const endsAt = Date.now() + retryAfterSeconds * 1000;
-    setRemaining(retryAfterSeconds);
-
+    const endsAt = Date.now() + seconds * 1000;
     const id = window.setInterval(() => {
       const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
-      setRemaining(left);
+      setTick({ err: error, remaining: left });
       if (left <= 0) {
         window.clearInterval(id);
       }
-    }, 250);
+    }, 200);
 
     return () => window.clearInterval(id);
   }, [error]);
 
-  return remaining;
+  const initial = error
+    ? (getUserFacingError(error).retryAfterSeconds ?? 0)
+    : 0;
+  if (!error || initial <= 0) return 0;
+  return tick.err === error ? tick.remaining : initial;
 }
