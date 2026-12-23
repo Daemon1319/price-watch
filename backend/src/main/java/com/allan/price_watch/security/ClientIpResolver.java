@@ -1,5 +1,6 @@
 package com.allan.price_watch.security;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -12,6 +13,7 @@ public class ClientIpResolver {
   private final boolean trustForwardedHeaders;
   private final boolean onVercel;
 
+  @Autowired
   public ClientIpResolver(
       @Value("${app.rate-limit.trust-forwarded-headers:false}") boolean trustForwardedHeaders) {
     this(trustForwardedHeaders, "1".equals(System.getenv("VERCEL")));
