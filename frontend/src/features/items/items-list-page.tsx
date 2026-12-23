@@ -1,293 +1,209 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { RequireAuth } from "@/components/auth/require-auth";
+import { useTrackModal } from "@/components/layout/app-shell";
 import {
   Badge,
   Button,
   Card,
-  Checkbox,
   EmptyState,
   ErrorAlert,
   FilterChip,
   Input,
-  Label,
   PageHeader,
   Select,
   Skeleton,
   Spinner,
 } from "@/components/ui";
+import { ITEM_TRACKED_EVENT } from "@/features/items/track-product-sheet";
 import {
-  listProductVariants,
   requestCheckAllProducts,
+  requestProductCheck,
 } from "@/lib/api/products";
+import { listTrackedItems } from "@/lib/api/tracked-items";
 import {
-  createTrackedItem,
-  listTrackedItems,
-} from "@/lib/api/tracked-items";
-import {
-  colorOptionLabel,
+  calcDropPercent,
   formatPrice,
+  formatRelativeTime,
   formatVariant,
   scrapeFailureLabel,
-  sizeOptionLabel,
   stockLabel,
+  uniqloColorHex,
 } from "@/lib/format";
-import {
-  isUniqloProductUrl,
-  parseUniqloVariantFromUrl,
-} from "@/lib/uniqlo-url";
-import type {
-  ProductVariantOption,
-  ProductVariantsResponse,
-  TrackedItem,
-  TrackedItemStatus,
-} from "@/lib/types";
-import { useRetryCooldown } from "@/lib/hooks/use-retry-cooldown";
+import type { TrackedItem } from "@/lib/types";
 
-/** Prefer codes from the product URL (incl. new displayCode query); fall back to single-color. */
-function pickVariantSelection(
-  res: ProductVariantsResponse,
-  rawUrl: string,
-): { colorCode: string; sizeCode: string } {
-  const fromUrl = parseUniqloVariantFromUrl(rawUrl);
-  const colorCodes = new Set(res.colors.map((c) => c.code));
-  const sizeCodes = new Set(res.sizes.map((s) => s.code));
+type FilterKey =
+  | "ALL"
+  | "IN_STOCK"
+  | "OUT_OF_STOCK"
+  | "ON_SALE"
+  | "PAUSED"
+  | "UNHEALTHY";
 
-  let color = "";
-  if (fromUrl.colorCode && colorCodes.has(fromUrl.colorCode)) {
-    color = fromUrl.colorCode;
-  } else if (fromUrl.colorDisplayCode) {
-    const display = fromUrl.colorDisplayCode;
-    const byDisplay = res.colors.find(
-      (c) =>
-        c.displayCode === display ||
-        c.displayCode === display.replace(/^0+/, "") ||
-        c.code === `COL${display}`,
-    );
-    if (byDisplay) color = byDisplay.code;
-  } else if (res.colors.length === 1) {
-    color = res.colors[0].code;
-  }
-
-  let size = "";
-  const sizeDisplay = fromUrl.sizeDisplayCode;
-  const sizeCandidates = [
-    fromUrl.sizeCode,
-    sizeDisplay
-      ? res.sizes.find(
-          (s) =>
-            s.displayCode === sizeDisplay ||
-            s.displayCode === sizeDisplay.replace(/^0+/, "") ||
-            s.displayCode?.padStart(3, "0") === sizeDisplay.padStart(3, "0"),
-        )?.code
-      : null,
-  ].filter(Boolean) as string[];
-
-  for (const candidate of sizeCandidates) {
-    const sizeValidForColor =
-      !color ||
-      res.variants.some(
-        (v) => v.colorCode === color && v.sizeCode === candidate,
-      );
-    if (sizeValidForColor && sizeCodes.has(candidate)) {
-      size = candidate;
-      break;
-    }
-  }
-
-  return { colorCode: color, sizeCode: size };
-}
+type SortKey =
+  | "NEWEST"
+  | "PRICE_ASC"
+  | "PRICE_DESC"
+  | "DISCOUNT_DESC"
+  | "CHECKED_DESC";
 
 function ItemsContent() {
+  const { openTrackSheet } = useTrackModal();
   const [items, setItems] = useState<TrackedItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(0);
-  const [statusFilter, setStatusFilter] = useState<
-    TrackedItemStatus | "ALL" | "UNHEALTHY"
-  >("ALL");
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
+
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<FilterKey>("ALL");
+  const [sort, setSort] = useState<SortKey>("NEWEST");
+
   const [checkingAll, setCheckingAll] = useState(false);
-  const [checkAllHint, setCheckAllHint] = useState<string | null>(null);
+  const [checkingItemId, setCheckingItemId] = useState<string | null>(null);
+  const [bannerHint, setBannerHint] = useState<string | null>(null);
 
-  const [url, setUrl] = useState("");
-  const [threshold, setThreshold] = useState("");
-  const [restockOnly, setRestockOnly] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState<unknown>(null);
-  const [formOpen, setFormOpen] = useState(true);
-  const createCooldown = useRetryCooldown(createError);
-  const createBlocked = creating || createCooldown > 0;
-
-  const [variants, setVariants] = useState<ProductVariantsResponse | null>(null);
-  const [variantsLoading, setVariantsLoading] = useState(false);
-  const [variantsError, setVariantsError] = useState<unknown>(null);
-  const [colorCode, setColorCode] = useState("");
-  const [sizeCode, setSizeCode] = useState("");
-
-  const size = 20;
-
-  const load = useCallback(async () => {
-    setLoading(true);
+  const reload = useCallback(async () => {
     setError(null);
     try {
-      const res = await listTrackedItems({
-        page,
-        size,
-        unhealthy: statusFilter === "UNHEALTHY" ? true : undefined,
-        status:
-          statusFilter === "ALL" || statusFilter === "UNHEALTHY"
-            ? undefined
-            : [statusFilter],
-      });
+      const res = await listTrackedItems({ page: 0, size: 100 });
       setItems(res.content);
-      setTotal(res.totalElements);
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, [page, statusFilter]);
+  }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  const sizesForColor = useMemo(() => {
-    if (!variants) return [];
-    if (!colorCode) return variants.sizes;
-    const codes = new Set(
-      variants.variants
-        .filter((v) => v.colorCode === colorCode)
-        .map((v) => v.sizeCode),
-    );
-    return variants.sizes.filter((s) => codes.has(s.code));
-  }, [variants, colorCode]);
-
-  const selectedSku: ProductVariantOption | null = useMemo(() => {
-    if (!variants || !colorCode || !sizeCode) return null;
-    return (
-      variants.variants.find(
-        (v) => v.colorCode === colorCode && v.sizeCode === sizeCode,
-      ) ?? null
-    );
-  }, [variants, colorCode, sizeCode]);
-
-  const urlVariant = useMemo(() => parseUniqloVariantFromUrl(url), [url]);
-  const canTrack = !!(colorCode || urlVariant.colorCode) && !!(sizeCode || urlVariant.sizeCode);
-
-  function resetVariantState() {
-    setVariants(null);
-    setVariantsError(null);
-    setColorCode("");
-    setSizeCode("");
-  }
-
-  async function loadVariantsFor(rawUrl: string) {
-    const trimmed = rawUrl.trim();
-    if (!trimmed) {
-      setVariantsError(new Error("Paste a product URL first"));
-      return;
-    }
-    setVariantsLoading(true);
-    setVariantsError(null);
-    try {
-      const res = await listProductVariants(trimmed);
-      setVariants(res);
-      const picked = pickVariantSelection(res, trimmed);
-      setColorCode(picked.colorCode);
-      setSizeCode(picked.sizeCode);
-    } catch (err) {
-      setVariants(null);
-      setColorCode("");
-      setSizeCode("");
-      setVariantsError(err);
-    } finally {
-      setVariantsLoading(false);
-    }
-  }
-
-  function onLoadVariants() {
-    void loadVariantsFor(url);
-  }
-
-  // Auto-load colors/sizes for any Uniqlo product URL (preselect when query has codes).
-  useEffect(() => {
-    const trimmed = url.trim();
-    if (!trimmed || !isUniqloProductUrl(trimmed)) return;
-
-    const handle = window.setTimeout(() => {
-      void loadVariantsFor(trimmed);
-    }, 350);
-    return () => window.clearTimeout(handle);
-    // Only re-run when the URL string changes (not when variants load).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
-
-  async function onCreate(e: FormEvent) {
-    e.preventDefault();
-    if (createBlocked) return;
-    setCreateError(null);
-
-    const fromUrl = parseUniqloVariantFromUrl(url);
-    const finalColor = colorCode || fromUrl.colorCode || "";
-    const finalSize = sizeCode || fromUrl.sizeCode || "";
-
-    if (!finalColor || !finalSize) {
-      setCreateError(
-        new Error(
-          "Choose a color and size first (Load colors & sizes after pasting the URL, or paste a URL that already has colorCode and sizeCode).",
-        ),
-      );
-      return;
-    }
-
-    setCreating(true);
-    try {
-      const priceThreshold =
-        threshold.trim() === "" ? null : Number(threshold);
-      if (priceThreshold != null && Number.isNaN(priceThreshold)) {
-        throw new Error("Minimum drop amount must be a number");
+    let active = true;
+    (async () => {
+      try {
+        const res = await listTrackedItems({ page: 0, size: 100 });
+        if (active) setItems(res.content);
+      } catch (err) {
+        if (active) setError(err);
+      } finally {
+        if (active) setLoading(false);
       }
-      if (priceThreshold != null && priceThreshold < 0) {
-        throw new Error("Minimum drop amount cannot be negative");
-      }
-      await createTrackedItem({
-        url: url.trim(),
-        colorCode: finalColor,
-        sizeCode: finalSize,
-        priceThreshold,
-        notifyOnRestockOnly: restockOnly,
-      });
-      setUrl("");
-      setThreshold("");
-      setRestockOnly(false);
-      resetVariantState();
-      setPage(0);
-      await load();
-    } catch (err) {
-      setCreateError(err);
-    } finally {
-      setCreating(false);
-    }
-  }
+    })();
 
-  const totalPages = Math.max(1, Math.ceil(total / size));
+    const onTracked = () => {
+      void reload();
+    };
+    window.addEventListener(ITEM_TRACKED_EVENT, onTracked);
+    return () => {
+      active = false;
+      window.removeEventListener(ITEM_TRACKED_EVENT, onTracked);
+    };
+  }, [reload]);
+
+  const counts = useMemo(() => {
+    let inStock = 0;
+    let outOfStock = 0;
+    let onSale = 0;
+    let paused = 0;
+    let unhealthy = 0;
+    for (const item of items) {
+      if (item.lastKnownStockStatus === "IN_STOCK") inStock++;
+      if (item.lastKnownStockStatus === "OUT_OF_STOCK") outOfStock++;
+      if (calcDropPercent(item.highestPrice, item.lastKnownPrice) != null) {
+        onSale++;
+      }
+      if (item.status === "PAUSED") paused++;
+      if (item.healthy === false) unhealthy++;
+    }
+    return {
+      ALL: items.length,
+      IN_STOCK: inStock,
+      OUT_OF_STOCK: outOfStock,
+      ON_SALE: onSale,
+      PAUSED: paused,
+      UNHEALTHY: unhealthy,
+    };
+  }, [items]);
+
+  const visibleItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+
+    const filtered = items.filter((item) => {
+      if (filter === "IN_STOCK" && item.lastKnownStockStatus !== "IN_STOCK") {
+        return false;
+      }
+      if (
+        filter === "OUT_OF_STOCK" &&
+        item.lastKnownStockStatus !== "OUT_OF_STOCK"
+      ) {
+        return false;
+      }
+      if (
+        filter === "ON_SALE" &&
+        calcDropPercent(item.highestPrice, item.lastKnownPrice) == null
+      ) {
+        return false;
+      }
+      if (filter === "PAUSED" && item.status !== "PAUSED") {
+        return false;
+      }
+      if (filter === "UNHEALTHY" && item.healthy !== false) {
+        return false;
+      }
+
+      if (!q) return true;
+      const haystack = [
+        item.productName,
+        item.colorName,
+        item.colorCode,
+        item.sizeName,
+        item.sizeCode,
+        item.url,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+
+    return [...filtered].sort((a, b) => {
+      switch (sort) {
+        case "PRICE_ASC":
+          return (
+            (a.lastKnownPrice ?? Number.POSITIVE_INFINITY) -
+            (b.lastKnownPrice ?? Number.POSITIVE_INFINITY)
+          );
+        case "PRICE_DESC":
+          return (b.lastKnownPrice ?? -1) - (a.lastKnownPrice ?? -1);
+        case "DISCOUNT_DESC": {
+          const da = calcDropPercent(a.highestPrice, a.lastKnownPrice) ?? 0;
+          const db = calcDropPercent(b.highestPrice, b.lastKnownPrice) ?? 0;
+          return db - da;
+        }
+        case "CHECKED_DESC": {
+          const ta = a.lastCheckedAt ? new Date(a.lastCheckedAt).getTime() : 0;
+          const tb = b.lastCheckedAt ? new Date(b.lastCheckedAt).getTime() : 0;
+          return tb - ta;
+        }
+        case "NEWEST":
+        default:
+          return (
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+      }
+    });
+  }, [items, filter, search, sort]);
 
   async function onRefreshAll() {
     setCheckingAll(true);
     setError(null);
-    setCheckAllHint(null);
+    setBannerHint(null);
     try {
       const res = await requestCheckAllProducts();
-      setCheckAllHint(
+      setBannerHint(
         res.checked === 0
-          ? "All active items were already checked recently."
-          : `Refreshed ${res.checked} product${res.checked === 1 ? "" : "s"}.`,
+          ? "All active SKUs were already checked recently."
+          : `Refreshed ${res.checked} SKU${res.checked === 1 ? "" : "s"}.`,
       );
-      await load();
+      await reload();
     } catch (err) {
       setError(err);
     } finally {
@@ -295,382 +211,335 @@ function ItemsContent() {
     }
   }
 
+  async function onQuickRefresh(
+    e: React.MouseEvent,
+    item: TrackedItem,
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (checkingItemId) return;
+    setCheckingItemId(item.id);
+    setError(null);
+    setBannerHint(null);
+    try {
+      await requestProductCheck(item.productId);
+      await reload();
+      setBannerHint(
+        `Updated ${item.productName || "product"} (${formatVariant(item) || "SKU"}).`,
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setCheckingItemId(null);
+    }
+  }
+
   return (
     <>
       <PageHeader
-        title="Tracked items"
-        description="Paste a Uniqlo URL (colorCode/sizeCode in the link are preselected). Optional minimum drop amount filters price-drop alerts."
+        title="Watchlist"
+        description="Track specific Uniqlo color & size SKUs with live stock and markdown history."
         actions={
           <>
             <Button
               variant="secondary"
               size="sm"
               onClick={onRefreshAll}
-              disabled={checkingAll || loading || total === 0}
+              disabled={checkingAll || loading || items.length === 0}
             >
               {checkingAll ? (
                 <>
                   <Spinner /> Refreshing…
                 </>
               ) : (
-                "Refresh all prices"
+                <>
+                  <IconRefresh />
+                  Refresh all
+                </>
               )}
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="sm:hidden"
-              onClick={() => setFormOpen((o) => !o)}
-            >
-              {formOpen ? "Hide form" : "Track new"}
+            <Button size="sm" onClick={openTrackSheet}>
+              + Track SKU
             </Button>
           </>
         }
       />
 
-      <Card className={formOpen ? "mb-6" : "mb-6 hidden sm:block"}>
-        <div className="mb-4">
-          <h2 className="font-semibold">Track a product</h2>
-          <p className="mt-0.5 text-xs text-[var(--muted)]">
-            Uniqlo only · tracking is per color + size. URLs with{" "}
-            <code className="text-[0.7rem]">colorCode</code> &amp;{" "}
-            <code className="text-[0.7rem]">sizeCode</code> auto-load and
-            preselect.
-          </p>
-        </div>
-        <form onSubmit={onCreate} className="space-y-4">
-          <div>
-            <Label htmlFor="url">Product URL</Label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                id="url"
-                type="url"
-                required
-                inputMode="url"
-                autoComplete="url"
-                placeholder="https://www.uniqlo.com/ph/en/products/..."
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value);
-                  resetVariantState();
-                }}
-                className="sm:flex-1"
-              />
-              <Button
+      {/* Search + Sort bar */}
+      {items.length > 0 && (
+        <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <span
+              className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-[var(--muted)]"
+              aria-hidden
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+            </span>
+            <Input
+              type="search"
+              placeholder="Search name, color, size…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-10 pr-9"
+            />
+            {search && (
+              <button
                 type="button"
-                variant="secondary"
-                disabled={variantsLoading || !url.trim()}
-                onClick={() => void onLoadVariants()}
-                className="w-full shrink-0 sm:w-auto"
+                aria-label="Clear search"
+                onClick={() => setSearch("")}
+                className="absolute inset-y-0 right-2.5 flex cursor-pointer items-center px-1 text-[var(--muted)] hover:text-[var(--foreground)]"
               >
-                {variantsLoading ? (
-                  <>
-                    <Spinner /> Loading…
-                  </>
-                ) : (
-                  "Load colors & sizes"
-                )}
-              </Button>
-            </div>
-          </div>
-
-          <ErrorAlert error={variantsError} />
-
-          {variants && (
-            <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/40 p-3 sm:p-4">
-              {variants.productName && (
-                <p className="text-sm font-medium">{variants.productName}</p>
-              )}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <Label htmlFor="color">Color</Label>
-                  <Select
-                    id="color"
-                    required
-                    value={colorCode}
-                    onChange={(e) => {
-                      setColorCode(e.target.value);
-                      setSizeCode("");
-                    }}
-                  >
-                    <option value="">Select color…</option>
-                    {variants.colors.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {colorOptionLabel(c.code, c.name)}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-                <div>
-                  <Label htmlFor="size">Size</Label>
-                  <Select
-                    id="size"
-                    required
-                    value={sizeCode}
-                    disabled={!colorCode}
-                    onChange={(e) => setSizeCode(e.target.value)}
-                  >
-                    <option value="">
-                      {colorCode ? "Select size…" : "Pick a color first"}
-                    </option>
-                    {sizesForColor.map((s) => (
-                      <option key={s.code} value={s.code}>
-                        {sizeOptionLabel(s.code, s.name)}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-
-              {selectedSku && (
-                <div className="flex flex-wrap items-center gap-3 text-sm">
-                  {selectedSku.thumbnailUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={selectedSku.thumbnailUrl}
-                      alt=""
-                      className="size-12 rounded-lg object-cover bg-[var(--surface)]"
-                    />
-                  ) : null}
-                  <div className="min-w-0">
-                    <p className="font-medium">
-                      {formatVariant({
-                        colorName: selectedSku.colorName,
-                        colorCode: selectedSku.colorCode,
-                        sizeName: selectedSku.sizeName,
-                        sizeCode: selectedSku.sizeCode,
-                      })}
-                    </p>
-                    <p className="text-xs text-[var(--muted)]">
-                      {formatPrice(selectedSku.price)} ·{" "}
-                      {stockLabel(selectedSku.stockStatus)}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="threshold">
-                Min. price drop to notify (optional)
-              </Label>
-              <Input
-                id="threshold"
-                type="number"
-                min={0}
-                step="0.01"
-                inputMode="decimal"
-                placeholder="e.g. 200 — leave empty for any drop"
-                value={threshold}
-                onChange={(e) => setThreshold(e.target.value)}
-              />
-              <p className="mt-1.5 text-xs text-[var(--muted)]">
-                Not a target price. Example: 200 means “email me only if the
-                price fell by at least 200.”
-              </p>
-            </div>
-            <div className="flex items-end">
-              <Checkbox
-                label="Notify on restock only"
-                checked={restockOnly}
-                onChange={(e) => setRestockOnly(e.target.checked)}
-              />
-            </div>
-          </div>
-          <ErrorAlert error={createError} />
-          <Button
-            type="submit"
-            disabled={createBlocked || !canTrack}
-            className="w-full sm:w-auto"
-          >
-            {creating ? (
-              <>
-                <Spinner /> Tracking…
-              </>
-            ) : createCooldown > 0 ? (
-              `Try again in ${createCooldown}s`
-            ) : (
-              "Start tracking"
+                ×
+              </button>
             )}
-          </Button>
-        </form>
-      </Card>
+          </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {(
-          [
-            { key: "ALL", label: "All" },
-            { key: "ACTIVE", label: "Active" },
-            { key: "PAUSED", label: "Paused" },
-            { key: "UNHEALTHY", label: "Unhealthy" },
-          ] as const
-        ).map(({ key, label }) => (
-          <FilterChip
-            key={key}
-            active={statusFilter === key}
-            onClick={() => {
-              setStatusFilter(key);
-              setPage(0);
-            }}
-          >
-            {label}
-          </FilterChip>
-        ))}
-        <span className="ml-auto text-xs text-[var(--muted)] tabular-nums">
-          {total} total
-        </span>
-      </div>
+          <div className="w-full sm:w-52">
+            <Select
+              aria-label="Sort items"
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortKey)}
+            >
+              <option value="NEWEST">Sort: Newest added</option>
+              <option value="DISCOUNT_DESC">Sort: Biggest markdown</option>
+              <option value="PRICE_ASC">Sort: Price (Low → High)</option>
+              <option value="PRICE_DESC">Sort: Price (High → Low)</option>
+              <option value="CHECKED_DESC">Sort: Recently checked</option>
+            </Select>
+          </div>
+        </div>
+      )}
+
+      {/* Horizontal filter chips (touch-scrollable on mobile) */}
+      {items.length > 0 && (
+        <div className="no-scrollbar -mx-4 mb-5 flex items-center gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
+          {(
+            [
+              { key: "ALL", label: "All" },
+              { key: "IN_STOCK", label: "In stock" },
+              { key: "OUT_OF_STOCK", label: "Sold out" },
+              { key: "ON_SALE", label: "Markdown" },
+              { key: "PAUSED", label: "Paused" },
+              { key: "UNHEALTHY", label: "Issues" },
+            ] as const
+          ).map(({ key, label }) => (
+            <FilterChip
+              key={key}
+              active={filter === key}
+              count={counts[key]}
+              onClick={() => setFilter(key)}
+            >
+              {label}
+            </FilterChip>
+          ))}
+        </div>
+      )}
 
       <ErrorAlert error={error} />
-      {checkAllHint && (
-        <p className="mb-4 text-sm text-[var(--muted)]">{checkAllHint}</p>
+      {bannerHint && (
+        <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs font-medium text-[var(--muted)]">
+          <span>{bannerHint}</span>
+          <button
+            type="button"
+            onClick={() => setBannerHint(null)}
+            className="cursor-pointer px-1 text-sm hover:text-[var(--foreground)]"
+          >
+            ×
+          </button>
+        </div>
       )}
 
       {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          <Skeleton className="h-20" />
-          <Skeleton className="h-20" />
-          <Skeleton className="h-20" />
+        <div className="grid gap-3 md:grid-cols-2">
+          <Skeleton className="h-32" />
+          <Skeleton className="h-32" />
+          <Skeleton className="h-32" />
+          <Skeleton className="h-32" />
         </div>
       ) : items.length === 0 ? (
         <Card className="p-0">
           <EmptyState
-            title={
-              statusFilter === "UNHEALTHY"
-                ? "No unhealthy products"
-                : "Nothing tracked yet"
+            title="Your watchlist is empty"
+            description="Paste any Uniqlo product link, tap your color & size, and PriceWatch will watch for markdowns or restocks."
+            action={
+              <Button onClick={openTrackSheet}>+ Track your first SKU</Button>
             }
-            description={
-              statusFilter === "UNHEALTHY"
-                ? "Products that fail scraping repeatedly show up here (e.g. discontinued color/size)."
-                : "Add a Uniqlo URL, pick color and size, then start tracking."
+          />
+        </Card>
+      ) : visibleItems.length === 0 ? (
+        <Card className="p-0">
+          <EmptyState
+            title="No matching items"
+            description="Try clearing your search or switching filters."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearch("");
+                  setFilter("ALL");
+                }}
+              >
+                Reset filters
+              </Button>
             }
           />
         </Card>
       ) : (
-        <Card className="overflow-hidden p-0">
-          <ul className="divide-y divide-[var(--border)]">
-            {items.map((item) => {
-              const variant = formatVariant(item);
-              const unhealthy = item.healthy === false;
-              return (
-                <li key={item.id}>
-                  <Link
-                    href={`/items/detail?id=${item.id}`}
-                    className={
-                      unhealthy
-                        ? "flex items-center gap-3 border-l-4 border-l-[var(--danger)] bg-[var(--danger-soft)]/30 px-4 py-3.5 transition-colors hover:bg-[var(--danger-soft)]/50 sm:gap-4 sm:px-5 sm:py-4"
-                        : "flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-muted)]/60 sm:gap-4 sm:px-5 sm:py-4"
-                    }
-                  >
-                    {item.thumbnailUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={item.thumbnailUrl}
-                        alt=""
-                        className={
-                          unhealthy
-                            ? "size-14 shrink-0 rounded-xl object-cover bg-[var(--surface-muted)] opacity-80 sm:size-16"
-                            : "size-14 shrink-0 rounded-xl object-cover bg-[var(--surface-muted)] sm:size-16"
-                        }
-                      />
-                    ) : (
-                      <div className="flex size-14 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-muted)] text-[0.65rem] font-semibold text-[var(--muted)] sm:size-16">
-                        {item.site}
+        <div className="grid gap-3 md:grid-cols-2">
+          {visibleItems.map((item) => {
+            const variant = formatVariant(item);
+            const unhealthy = item.healthy === false;
+            const dropPct = calcDropPercent(
+              item.highestPrice,
+              item.lastKnownPrice,
+            );
+            const atLowest =
+              item.lastKnownPrice != null &&
+              item.lowestPrice != null &&
+              item.highestPrice != null &&
+              item.highestPrice > item.lowestPrice &&
+              item.lastKnownPrice <= item.lowestPrice;
+            const swatch = uniqloColorHex(item.colorCode, item.colorName);
+            const isRefreshingThis = checkingItemId === item.id;
+
+            return (
+              <Link
+                key={item.id}
+                href={`/items/detail?id=${item.id}`}
+                className="group block"
+              >
+                <Card
+                  className={
+                    unhealthy
+                      ? "h-full border-[var(--danger)]/40 transition-all hover:border-[var(--danger)] hover:shadow-[var(--shadow-md)]"
+                      : "h-full transition-all hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-md)]"
+                  }
+                >
+                  <div className="flex gap-3.5 sm:gap-4">
+                    {/* Thumbnail */}
+                    <div className="relative shrink-0">
+                      {item.thumbnailUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={item.thumbnailUrl}
+                          alt=""
+                          className="size-20 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] object-cover sm:size-22"
+                        />
+                      ) : (
+                        <div className="flex size-20 items-center justify-center rounded-xl bg-[var(--surface-muted)] text-[0.65rem] font-bold text-[var(--muted)] sm:size-22">
+                          {item.site}
+                        </div>
+                      )}
+                      {dropPct != null && (
+                        <span className="absolute -top-1.5 -left-1.5 rounded-lg bg-[var(--success)] px-1.5 py-0.5 text-[0.65rem] font-bold text-white shadow-xs">
+                          -{dropPct}%
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Details */}
+                    <div className="flex min-w-0 flex-1 flex-col justify-between">
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="line-clamp-2 text-sm font-semibold leading-snug group-hover:text-[var(--accent)]">
+                            {item.productName || item.url}
+                          </p>
+                          <button
+                            type="button"
+                            title="Refresh price now"
+                            aria-label="Refresh price now"
+                            disabled={isRefreshingThis}
+                            onClick={(e) => void onQuickRefresh(e, item)}
+                            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--foreground)]"
+                          >
+                            {isRefreshingThis ? (
+                              <Spinner className="size-3.5" />
+                            ) : (
+                              <IconRefresh />
+                            )}
+                          </button>
+                        </div>
+
+                        {/* Variant + Status pills */}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {variant && (
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--foreground)]">
+                              <span
+                                className="size-2.5 rounded-full border border-black/15"
+                                style={{ backgroundColor: swatch }}
+                                aria-hidden
+                              />
+                              {variant}
+                            </span>
+                          )}
+
+                          <Badge
+                            dot
+                            tone={
+                              item.lastKnownStockStatus === "IN_STOCK"
+                                ? "success"
+                                : item.lastKnownStockStatus === "OUT_OF_STOCK"
+                                  ? "danger"
+                                  : "neutral"
+                            }
+                          >
+                            {stockLabel(item.lastKnownStockStatus)}
+                          </Badge>
+
+                          {item.status === "PAUSED" && (
+                            <Badge tone="warn">Paused</Badge>
+                          )}
+                          {unhealthy && <Badge tone="danger">Issue</Badge>}
+                          {atLowest && <Badge tone="success">Lowest</Badge>}
+                        </div>
                       </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium leading-snug">
-                        {item.productName || item.url}
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-[var(--muted)]">
-                        {variant ? `${variant} · ` : ""}
-                        {item.site} · {stockLabel(item.lastKnownStockStatus)}
-                      </p>
+
+                      {/* Bottom row: Price + Last checked */}
+                      <div className="mt-3 flex items-baseline justify-between gap-2 border-t border-[var(--border)]/70 pt-2.5">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-base font-bold tabular-nums sm:text-lg">
+                            {formatPrice(item.lastKnownPrice)}
+                          </span>
+                          {dropPct != null && item.highestPrice != null && (
+                            <span className="text-xs tabular-nums text-[var(--muted)] line-through">
+                              {formatPrice(item.highestPrice)}
+                            </span>
+                          )}
+                        </div>
+                        <span className="shrink-0 text-[0.7rem] text-[var(--muted)]">
+                          {formatRelativeTime(item.lastCheckedAt)}
+                        </span>
+                      </div>
+
                       {unhealthy && (
-                        <p className="mt-1 truncate text-xs text-[var(--danger)]">
+                        <p className="mt-1.5 truncate text-xs font-medium text-[var(--danger)]">
                           {scrapeFailureLabel(item.lastFailureReason)}
                         </p>
                       )}
-                      <div className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
-                        <span className="text-sm font-semibold tabular-nums">
-                          {formatPrice(item.lastKnownPrice)}
-                        </span>
-                        {unhealthy ? (
-                          <Badge tone="danger">Unhealthy</Badge>
-                        ) : (
-                          <Badge
-                            tone={
-                              item.status === "ACTIVE" ? "success" : "neutral"
-                            }
-                          >
-                            {item.status}
-                          </Badge>
-                        )}
-                      </div>
                     </div>
-                    <div className="hidden shrink-0 text-right sm:block">
-                      <p className="font-semibold tabular-nums">
-                        {formatPrice(item.lastKnownPrice)}
-                      </p>
-                      <p className="text-xs text-[var(--muted)]">
-                        {stockLabel(item.lastKnownStockStatus)}
-                      </p>
-                    </div>
-                    {unhealthy ? (
-                      <Badge className="hidden sm:inline-flex" tone="danger">
-                        Unhealthy
-                      </Badge>
-                    ) : (
-                      <Badge
-                        className="hidden sm:inline-flex"
-                        tone={item.status === "ACTIVE" ? "success" : "neutral"}
-                      >
-                        {item.status}
-                      </Badge>
-                    )}
-                    <span
-                      className="hidden text-[var(--muted)] sm:inline"
-                      aria-hidden
-                    >
-                      →
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
-      )}
-
-      {totalPages > 1 && (
-        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span className="text-sm text-[var(--muted)]">
-            Page {page + 1} of {totalPages}
-          </span>
-          <div className="grid grid-cols-2 gap-2 sm:flex">
-            <Button
-              variant="secondary"
-              disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="w-full sm:w-auto"
-            >
-              Previous
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={page + 1 >= totalPages}
-              onClick={() => setPage((p) => p + 1)}
-              className="w-full sm:w-auto"
-            >
-              Next
-            </Button>
-          </div>
+                  </div>
+                </Card>
+              </Link>
+            );
+          })}
         </div>
       )}
     </>
+  );
+}
+
+function IconRefresh() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M8 16H3v5" />
+    </svg>
   );
 }
 

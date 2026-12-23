@@ -1,7 +1,11 @@
 package com.allan.price_watch.trackeditem;
 
 import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -23,6 +27,8 @@ import com.allan.price_watch.trackeditem.dto.TrackedItemResponse;
 import com.allan.price_watch.trackeditem.dto.UpdateTrackedItemRequest;
 import com.allan.price_watch.trackeditem.entity.TrackedItem;
 import com.allan.price_watch.trackeditem.entity.TrackedItemStatus;
+import com.allan.price_watch.trackeditem.repository.PriceHistoryRepository;
+import com.allan.price_watch.trackeditem.repository.PriceHistoryRepository.ProductPriceStats;
 import com.allan.price_watch.trackeditem.repository.TrackedItemRepository;
 
 /** Owns create/list/update/delete of a user's product subscriptions. */
@@ -30,6 +36,7 @@ import com.allan.price_watch.trackeditem.repository.TrackedItemRepository;
 public class TrackedItemService {
 
   private final TrackedItemRepository trackedItemRepository;
+  private final PriceHistoryRepository priceHistoryRepository;
   private final UserRepository userRepository;
   private final ProductService productService;
   private final TransactionTemplate transactionTemplate;
@@ -37,11 +44,13 @@ public class TrackedItemService {
 
   public TrackedItemService(
       TrackedItemRepository trackedItemRepository,
+      PriceHistoryRepository priceHistoryRepository,
       UserRepository userRepository,
       ProductService productService,
       TransactionTemplate transactionTemplate,
       @Value("${app.tracking.max-items-per-user:50}") int maxItemsPerUser) {
     this.trackedItemRepository = trackedItemRepository;
+    this.priceHistoryRepository = priceHistoryRepository;
     this.userRepository = userRepository;
     this.productService = productService;
     this.transactionTemplate = transactionTemplate;
@@ -80,7 +89,7 @@ public class TrackedItemService {
       throw new DuplicateTrackingException();
     }
 
-    return TrackedItemResponse.from(trackedItem, product);
+    return toResponseWithStats(trackedItem, product);
   }
 
   @Transactional(readOnly = true)
@@ -99,19 +108,40 @@ public class TrackedItemService {
       page = trackedItemRepository.findByUserIdAndStatusIn(userId, statuses, pageable);
     }
 
-    return page.map(TrackedItemResponse::from);
+    List<UUID> productIds = page.getContent().stream()
+        .map(ti -> ti.getProduct().getId())
+        .distinct()
+        .toList();
+
+    Map<UUID, ProductPriceStats> statsByProduct = productIds.isEmpty()
+        ? Map.of()
+        : priceHistoryRepository.findStatsByProductIds(productIds).stream()
+            .collect(Collectors.toMap(ProductPriceStats::getProductId, Function.identity()));
+
+    return page.map(ti -> {
+      Product p = ti.getProduct();
+      ProductPriceStats s = statsByProduct.get(p.getId());
+      return TrackedItemResponse.from(
+          ti,
+          p,
+          s != null ? s.getLowestPrice() : null,
+          s != null ? s.getHighestPrice() : null);
+    });
   }
 
   @Transactional(readOnly = true)
   public TrackedItemResponse get(UUID userId, UUID id) {
-    return TrackedItemResponse.from(findOwned(userId, id));
+    TrackedItem item = findOwned(userId, id);
+    return toResponseWithStats(item, item.getProduct());
   }
 
   @Transactional
   public TrackedItemResponse update(UUID userId, UUID id, UpdateTrackedItemRequest request) {
     TrackedItem trackedItem = findOwned(userId, id);
 
-    if (request.priceThreshold() != null) {
+    if (Boolean.TRUE.equals(request.clearPriceThreshold())) {
+      trackedItem.setPriceThreshold(null);
+    } else if (request.priceThreshold() != null) {
       trackedItem.setPriceThreshold(request.priceThreshold());
     }
     if (request.notifyOnRestockOnly() != null) {
@@ -121,12 +151,22 @@ public class TrackedItemService {
       trackedItem.setStatus(request.status());
     }
 
-    return TrackedItemResponse.from(trackedItem);
+    return toResponseWithStats(trackedItem, trackedItem.getProduct());
   }
 
   @Transactional
   public void delete(UUID userId, UUID id) {
     trackedItemRepository.delete(findOwned(userId, id));
+  }
+
+  private TrackedItemResponse toResponseWithStats(TrackedItem item, Product product) {
+    List<ProductPriceStats> stats = priceHistoryRepository.findStatsByProductIds(List.of(product.getId()));
+    ProductPriceStats s = stats.isEmpty() ? null : stats.get(0);
+    return TrackedItemResponse.from(
+        item,
+        product,
+        s != null ? s.getLowestPrice() : null,
+        s != null ? s.getHighestPrice() : null);
   }
 
   private TrackedItem findOwned(UUID userId, UUID id) {

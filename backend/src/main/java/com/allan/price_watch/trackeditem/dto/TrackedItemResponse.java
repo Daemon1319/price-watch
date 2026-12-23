@@ -15,7 +15,7 @@ import com.allan.price_watch.product.entity.StockStatus;
 import com.allan.price_watch.trackeditem.entity.TrackedItem;
 import com.allan.price_watch.trackeditem.entity.TrackedItemStatus;
 
-/** API view of a tracked item with embedded product + variant fields. */
+/** API view of a tracked item with embedded product, variant, and min/max price stats. */
 public record TrackedItemResponse(
     UUID id,
     UUID productId,
@@ -23,6 +23,8 @@ public record TrackedItemResponse(
     String url,
     Site site,
     BigDecimal lastKnownPrice,
+    BigDecimal lowestPrice,
+    BigDecimal highestPrice,
     StockStatus lastKnownStockStatus,
     String thumbnailUrl,
     String colorCode,
@@ -38,10 +40,17 @@ public record TrackedItemResponse(
     ScrapeFailureReason lastFailureReason,
     String lastFailureDetail) {
 
-  public static TrackedItemResponse from(TrackedItem trackedItem, Product product) {
-    // Prefer columns; if empty (legacy row), fall back to colorCode/sizeCode on the product URL.
+  public static TrackedItemResponse from(
+      TrackedItem trackedItem,
+      Product product,
+      BigDecimal lowestPrice,
+      BigDecimal highestPrice) {
     String colorCode = firstNonBlank(product.getColorCode(), queryParam(product.getNormalizedUrl(), "colorCode"));
     String sizeCode = firstNonBlank(product.getSizeCode(), queryParam(product.getNormalizedUrl(), "sizeCode"));
+
+    BigDecimal current = product.getLastKnownPrice();
+    BigDecimal effectiveLow = minNonNull(lowestPrice, current);
+    BigDecimal effectiveHigh = maxNonNull(highestPrice, current);
 
     return new TrackedItemResponse(
         trackedItem.getId(),
@@ -49,7 +58,9 @@ public record TrackedItemResponse(
         product.getName(),
         product.getNormalizedUrl(),
         product.getSite(),
-        product.getLastKnownPrice(),
+        current,
+        effectiveLow,
+        effectiveHigh,
         product.getLastKnownStockStatus(),
         product.getThumbnailUrl(),
         colorCode,
@@ -66,8 +77,24 @@ public record TrackedItemResponse(
         product.getLastFailureDetail());
   }
 
+  public static TrackedItemResponse from(TrackedItem trackedItem, Product product) {
+    return from(trackedItem, product, null, null);
+  }
+
   public static TrackedItemResponse from(TrackedItem trackedItem) {
-    return from(trackedItem, trackedItem.getProduct());
+    return from(trackedItem, trackedItem.getProduct(), null, null);
+  }
+
+  private static BigDecimal minNonNull(BigDecimal a, BigDecimal b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.compareTo(b) <= 0 ? a : b;
+  }
+
+  private static BigDecimal maxNonNull(BigDecimal a, BigDecimal b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.compareTo(b) >= 0 ? a : b;
   }
 
   private static String firstNonBlank(String primary, String fallback) {

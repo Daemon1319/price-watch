@@ -42,6 +42,8 @@ export interface TrackedItem {
   url: string;
   site: Site;
   lastKnownPrice: number | null;
+  lowestPrice?: number | null;
+  highestPrice?: number | null;
   lastKnownStockStatus: StockStatus | null;
   thumbnailUrl: string | null;
   colorCode: string | null;
@@ -68,6 +70,7 @@ export interface CreateTrackedItemRequest {
 
 export interface UpdateTrackedItemRequest {
   priceThreshold?: number | null;
+  clearPriceThreshold?: boolean;
   notifyOnRestockOnly?: boolean;
   status?: TrackedItemStatus;
 }
@@ -129,6 +132,8 @@ export interface PriceHistoryPoint {
 
 export interface DashboardSummary {
   totalTrackedItems: number;
+  inStockCount?: number;
+  pausedCount?: number;
   recentPriceDrops: PriceDropEntry[];
   unhealthyCount: number;
 }
@@ -136,6 +141,9 @@ export interface DashboardSummary {
 export interface PriceDropEntry {
   trackedItemId: string;
   productName: string | null;
+  thumbnailUrl?: string | null;
+  colorName?: string | null;
+  sizeName?: string | null;
   oldPrice: number;
   newPrice: number;
   changedAt: string;
