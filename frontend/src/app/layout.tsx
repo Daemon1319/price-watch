@@ -21,6 +21,7 @@ export const metadata: Metadata = {
     template: "%s · PriceWatch",
   },
   description: "Track Uniqlo prices, SKU sizes, and stock alerts.",
+  manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
